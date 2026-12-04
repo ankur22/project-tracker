@@ -21,6 +21,7 @@
   small { color: #777; }
   .session { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
   label { font-size: .9rem; }
+  .stale { background: #fde8c8; color: #8a4b00; border-radius: 4px; padding: 0 .4rem; font-size: .8rem; }
 </style>
 </head>
 <body>
@@ -61,6 +62,7 @@ async function render() {
         <div class="card ${p.status}" data-id="${p.id}">
           <div class="row">
             <strong>${esc(p.name)}</strong>
+            ${p.stale ? `<span class="stale">stale ${Math.floor((Date.now() - Date.parse(p.updated)) / 864e5)}d</span>` : ''}
             <select data-f="status" aria-label="Status">${['active', 'paused', 'done', 'aborted'].map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select>
             <select data-f="category" aria-label="Category">${['cycle', 'personal', 'hackathon'].map(s => `<option ${s === p.category ? 'selected' : ''}>${s}</option>`).join('')}</select>
           </div>

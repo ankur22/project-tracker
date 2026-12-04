@@ -9,6 +9,9 @@ const DB = process.env.DB || path.join(__dirname, 'projects.json');
 const CATEGORIES = ['cycle', 'personal', 'hackathon'];
 const STATUSES = ['active', 'paused', 'done', 'aborted'];
 const AGENTS = ['opencode', 'claude', 'codex', 'pi'];
+const STALE_DAYS = { active: 3, paused: 14 };
+
+const withStale = (p) => ({ ...p, stale: Date.now() - Date.parse(p.updated) >= (STALE_DAYS[p.status] ?? Infinity) * 864e5 });
 
 // Adds the session to p.sessions, or refreshes it if this agent+id is already linked.
 function linkSession(p, session, now) {
@@ -48,6 +51,10 @@ function validate(body, partial) {
     if (typeof s.dir !== 'string' || !s.dir.trim()) return 'session.dir is required';
     out.session = { agent: s.agent, id: s.id.trim(), dir: s.dir.trim() };
   }
+  if (body.review !== undefined) {
+    if (typeof body.review !== 'boolean') return 'review must be true or false';
+    out.review = body.review;
+  }
   return out;
 }
 
@@ -79,12 +86,13 @@ http
       if (id && idx === -1) return send(res, 404, { error: 'project not found' });
 
       if (req.method === 'GET' && !id) {
-        let list = data;
+        let list = data.map(withStale);
         if (url.searchParams.get('category')) list = list.filter((p) => p.category === url.searchParams.get('category'));
         if (url.searchParams.get('status')) list = list.filter((p) => p.status === url.searchParams.get('status'));
+        if (url.searchParams.get('stale') === 'true') list = list.filter((p) => p.stale);
         return send(res, 200, list);
       }
-      if (req.method === 'GET') return send(res, 200, data[idx]);
+      if (req.method === 'GET') return send(res, 200, withStale(data[idx]));
 
       // Agents must say which session they are; only the web page (which sets this header) may skip it or delete.
       const fromUI = req.headers['x-tracker-ui'] === '1';
@@ -100,7 +108,7 @@ http
         if (typeof v === 'string') return send(res, 400, { error: v });
         if (needSession(v)) return;
         const now = new Date().toISOString();
-        const { session, ...fields } = v;
+        const { session, review, ...fields } = v;
         const p = { id: crypto.randomUUID().slice(0, 8), status: 'active', notes: '', ...fields, sessions: [], created: now, updated: now };
         linkSession(p, session, now);
         data.push(p);
@@ -111,10 +119,11 @@ http
         const v = validate(body, true);
         if (typeof v === 'string') return send(res, 400, { error: v });
         if (needSession(v)) return;
-        const { session, ...fields } = v;
+        const { session, review, ...fields } = v;
         const now = new Date().toISOString();
         data[idx] = { ...data[idx], ...fields, updated: now };
-        linkSession(data[idx], session, now);
+        // A check-in session updates on the user's behalf; linking it would add a resume link that leads away from the work.
+        if (!review) linkSession(data[idx], session, now);
         save(data);
         return send(res, 200, data[idx]);
       }
