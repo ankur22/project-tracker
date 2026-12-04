@@ -1,0 +1,112 @@
+# Project tracker
+
+A small local board for work projects, kept up to date by the coding agents that work on
+them. Each project has a category, a status, a one or two line note with its next step,
+and links to the agent sessions that worked on it, so any of them can be resumed.
+
+- **Categories:** `cycle` (planned team work), `personal` (side projects), `hackathon`.
+- **Statuses:** `active`, `paused`, `done`, `aborted`.
+
+It's one Node.js file with no dependencies, a single HTML page, and an agent skill.
+
+## Run it
+
+Needs Node.js 14.17 or later.
+
+```sh
+node server.js
+```
+
+Then open http://localhost:4321. The data lives in `projects.json` next to `server.js`;
+the server creates it on the first write, and `.gitignore` keeps it out of the
+repository.
+
+| Variable | Default | |
+|---|---|---|
+| `PORT` | `4321` | port to listen on |
+| `DB` | `./projects.json` | where the projects are stored |
+
+### Start it at login (macOS)
+
+Save this as `~/Library/LaunchAgents/local.project-tracker.plist`, with the paths
+changed to yours:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.project-tracker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/path/to/project-tracker/server.js</string>
+  </array>
+  <key>WorkingDirectory</key><string>/path/to/project-tracker</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/you/Library/Logs/project-tracker.log</string>
+  <key>StandardErrorPath</key><string>/Users/you/Library/Logs/project-tracker.log</string>
+</dict>
+</plist>
+```
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.project-tracker.plist
+launchctl kickstart -k gui/$(id -u)/local.project-tracker   # restart after changing server.js
+```
+
+`index.html` is read on every request, so changes to the page only need a reload.
+Changes to `server.js` need a restart.
+
+## The web page
+
+- Three columns, one per category, and tabs for **Active & paused**, **Done** and
+  **Aborted**.
+- Change a project's status, category or notes in place; changes save straight away.
+- **copy resume** copies the command that resumes a linked session, e.g.
+  `cd '<dir>' && opencode -s '<id>'`.
+- The page refreshes every 10 seconds to pick up agents' changes, unless you're typing.
+
+Projects are added by agents (or the API), not from the page. To remove one, set it to
+`aborted`.
+
+## Agent skill
+
+`skill/project-tracker/SKILL.md` tells agents when and how to update the tracker: find
+an existing project before creating one, keep the notes to the current state and next
+step, link their session, and never delete. Install it by linking it into your agents'
+skills folder:
+
+```sh
+ln -s "$PWD/skill/project-tracker" ~/.agents/skills/project-tracker
+```
+
+Supported agents: OpenCode, Claude Code, Codex and pi. If the tracker doesn't run at
+`http://localhost:4321`, set `PROJECT_TRACKER_URL` in your agents' environment.
+
+## API
+
+JSON over HTTP at `http://localhost:4321/api/projects`.
+
+| Request | |
+|---|---|
+| `GET /api/projects` | all projects; filter with `?category=` and `?status=` |
+| `GET /api/projects/<id>` | one project |
+| `POST /api/projects` | create: `name` and `category` required, `status` and `notes` optional |
+| `PATCH /api/projects/<id>` | update any of `name`, `category`, `status`, `notes` |
+| `DELETE /api/projects/<id>` | delete (the web page only) |
+
+Every `POST` and `PATCH` from an agent must name the session doing the work, or it's
+refused:
+
+```json
+"session": {"agent": "opencode", "id": "ses_abc123", "dir": "/path/to/repo"}
+```
+
+`agent` is one of `opencode`, `claude`, `codex`, `pi`; `dir` is where the session was
+started. Sending the same session again refreshes its link.
+
+Requests with the `X-Tracker-UI: 1` header, which the page sends, may leave out the
+session and may delete. The header keeps agents from deleting projects by mistake; it
+isn't access control.
