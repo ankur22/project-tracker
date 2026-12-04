@@ -67,6 +67,19 @@ Changes to `server.js` need a restart.
 - **copy resume** copies the command that resumes a linked session, e.g.
   `cd '<dir>' && opencode -s '<id>'`.
 - The page refreshes every 10 seconds to pick up agents' changes, unless you're typing.
+- Projects that haven't been updated for a while get a **stale** badge.
+
+## Weekly check-in
+
+The skill's **Check-in** section has an agent go through every active and paused
+project, stale ones first, as one numbered list, and applies the changes you reply with.
+To run it every week, schedule a prompt like this in your agent:
+
+> If my calendar has an out-of-office event today, stop. Otherwise run the
+> project-tracker skill's check-in.
+
+The scheduled run has to happen on the machine running the tracker. Cloud and
+sandboxed schedulers can't reach its `localhost` or the user's skills.
 
 Projects are added by agents (or the API), not from the page. To remove one, set it to
 `aborted`.
@@ -91,7 +104,7 @@ JSON over HTTP at `http://localhost:4321/api/projects`.
 
 | Request | |
 |---|---|
-| `GET /api/projects` | all projects; filter with `?category=` and `?status=` |
+| `GET /api/projects` | all projects; filter with `?category=`, `?status=` and `?stale=true` |
 | `GET /api/projects/<id>` | one project |
 | `POST /api/projects` | create: `name` and `category` required, `status` and `notes` optional |
 | `PATCH /api/projects/<id>` | update any of `name`, `category`, `status`, `notes` |
@@ -105,7 +118,12 @@ refused:
 ```
 
 `agent` is one of `opencode`, `claude`, `codex`, `pi`; `dir` is where the session was
-started. Sending the same session again refreshes its link.
+started. Sending the same session again refreshes its link. A `PATCH` with
+`"review": true` (a check-in on the user's behalf) still needs the session but doesn't
+link it.
+
+A project is `stale` when it hasn't been updated for 3 days while `active` or 14 days
+while `paused`. `GET` responses include `"stale": true|false`, and the page shows a badge.
 
 Requests with the `X-Tracker-UI: 1` header, which the page sends, may leave out the
 session and may delete. The header keeps agents from deleting projects by mistake; it

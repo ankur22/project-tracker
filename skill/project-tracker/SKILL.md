@@ -8,8 +8,9 @@ description: Keep the user's project tracker up to date when starting, progressi
 A local HTTP server with a JSON API, at `$PROJECT_TRACKER_URL` when it's set and
 `http://localhost:4321` otherwise. Start each command with
 `T=${PROJECT_TRACKER_URL:-http://localhost:4321}`, since shell state may not carry over
-between your commands. If `curl` can't connect, tell the user the tracker isn't running
-and carry on with your main task. Don't start it yourself unless asked.
+between your commands. If `curl` can't connect, tell the user you couldn't reach the
+tracker (it may be down, or you may be in a sandbox that can't reach their machine's
+`localhost`; don't claim which) and carry on with your main task. Don't start it yourself unless asked.
 
 ## Fields
 
@@ -78,6 +79,43 @@ Find your own session ID from the variable for the agent **you are** (several ma
 5. **Hand the id on.** When you write a prompt or handoff for another session working on
    the same project, include "tracker project <id>" so it updates this one.
 
-Filters: `?category=cycle`, `?status=active`. A single project: `GET $T/api/projects/<id>`.
+## Check-in
+
+Run this when the user asks for a tracker check-in (a weekly scheduled task does). It covers
+every `active` and `paused` project, not only stale ones. A project is **stale** when it
+hasn't been updated for 3 days (`active`) or 14 days (`paused`); the server marks it with
+`"stale": true`. Ask about stale ones first and say they're stale.
+
+1. List them, stale first:
+   ```sh
+   T=${PROJECT_TRACKER_URL:-http://localhost:4321}
+   curl -s $T/api/projects | jq '[.[] | select(.status == "active" or .status == "paused")] | sort_by(.stale | not)'
+   ```
+   If there are none, say so and stop.
+2. Show them as one numbered list, each line with its number, `id`, name, category, status,
+   days since `updated` (mark stale ones), and the current `notes`:
+   ```
+   1. [a1b2c3d4] Add retries to the payments client (cycle, active, 4d, stale): PR #123 open. Next: address review comments.
+   ```
+   Then ask the user to reply with changes by number or id, e.g. "1 pause, 3 done,
+   5 next: build the panel, rest on track". Options per project: still on track, new next
+   step, pause (or, for a paused project, back to active), done, aborted. Projects they
+   don't mention are skipped. Keep the numbering for the rest of the session.
+3. Update each answered project with `"review": true` and your session:
+   ```sh
+   T=${PROJECT_TRACKER_URL:-http://localhost:4321}
+   curl -s -X PATCH $T/api/projects/<id> -H 'Content-Type: application/json' \
+     -d '{"status":"paused","notes":"Waiting on API review; next: …","review":true,"session":{"agent":"claude","id":"<id>","dir":"<dir>"}}'
+   ```
+   `review` keeps your session off the project's session list (you didn't work on it), and
+   any update clears `stale`. "Still on track" with nothing new is `{"review":true,"session":…}`.
+   Don't touch skipped projects.
+4. Finish with one line per project: what changed.
+
+For the rest of a check-in session, treat any change the user asks for in chat ("pause 2",
+"unpause a1b2c3d4", "X is done", new notes) the same way: find the project by number, id
+or name, `PATCH` it with `"review": true`, and confirm what you changed. Unpausing is `{"status":"active"}`.
+
+Filters: `?category=cycle`, `?status=active`, `?stale=true`. A single project: `GET $T/api/projects/<id>`.
 
 Keep updates to meaningful moments (start, milestone, blocked, done), not every small step.
