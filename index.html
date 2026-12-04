@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Project Tracker</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; background: #f6f6f6; color: #222; }
+  input, select, textarea, button { font: inherit; padding: .35rem; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1.5rem; }
+  .card { background: #fff; border-radius: 6px; padding: .75rem; margin-bottom: .75rem; box-shadow: 0 1px 2px #0002; }
+  .tabs { display: flex; gap: .25rem; margin-bottom: 1rem; border-bottom: 1px solid #ccc; }
+  .tabs button { border: 0; background: none; padding: .5rem 1rem; cursor: pointer; border-bottom: 3px solid transparent; }
+  .tabs button[aria-pressed="true"] { border-bottom-color: #2a8; font-weight: 600; }
+  .card.paused { border-left: 4px solid #e0a000; }
+  .card.active { border-left: 4px solid #2a8; }
+  .card.done { border-left: 4px solid #999; }
+  .card.aborted { border-left: 4px solid #c33; opacity: .7; }
+  .row { display: flex; gap: .5rem; align-items: center; }
+  .row strong { flex: 1; }
+  textarea { width: 100%; box-sizing: border-box; margin-top: .5rem; min-height: 3rem; }
+  small { color: #777; }
+  .session { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
+  label { font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Project Tracker</h1>
+<nav class="tabs">
+  <button data-tab="open" aria-pressed="true">Active &amp; paused</button>
+  <button data-tab="done" aria-pressed="false">Done</button>
+  <button data-tab="aborted" aria-pressed="false">Aborted</button>
+</nav>
+<div class="cols">
+  <section><h2 id="h-cycle">Cycle</h2><div id="cycle"></div></section>
+  <section><h2 id="h-personal">Personal</h2><div id="personal"></div></section>
+  <section><h2 id="h-hackathon">Hackathon</h2><div id="hackathon"></div></section>
+</div>
+<script>
+const api = (path, method = 'GET', body) =>
+  fetch('/api/projects' + path, { method, headers: { 'Content-Type': 'application/json', 'X-Tracker-UI': '1' }, body: body && JSON.stringify(body) }).then(r => r.json());
+
+const RESUME = { opencode: 'opencode -s', claude: 'claude --resume', codex: 'codex resume', pi: 'pi --session' };
+const shq = s => `'${s.replace(/'/g, `'\\''`)}'`;
+const resumeCmd = s => `cd ${shq(s.dir)} && ${RESUME[s.agent]} ${shq(s.id)}`;
+
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function render() {
+  const all = await api('');
+  for (const cat of ['cycle', 'personal', 'hackathon']) {
+    const items = all.filter(p => p.category === cat);
+    const n = s => items.filter(p => p.status === s).length;
+    const count = tab === 'open' ? `${n('active')} active` : `${n(tab)} ${tab}`;
+    document.getElementById('h-' + cat).textContent = `${cat[0].toUpperCase() + cat.slice(1)} — ${count}`;
+    const order = { active: 0, paused: 1, done: 2, aborted: 3 };
+    const inTab = p => (tab === 'open' ? ['active', 'paused'] : [tab]).includes(p.status);
+    document.getElementById(cat).innerHTML = items
+      .filter(inTab)
+      .sort((a, b) => order[a.status] - order[b.status] || b.updated.localeCompare(a.updated))
+      .map(p => `
+        <div class="card ${p.status}" data-id="${p.id}">
+          <div class="row">
+            <strong>${esc(p.name)}</strong>
+            <select data-f="status" aria-label="Status">${['active', 'paused', 'done', 'aborted'].map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select>
+            <select data-f="category" aria-label="Category">${['cycle', 'personal', 'hackathon'].map(s => `<option ${s === p.category ? 'selected' : ''}>${s}</option>`).join('')}</select>
+          </div>
+          <textarea data-f="notes" placeholder="Notes / next step" aria-label="Notes">${esc(p.notes)}</textarea>
+          ${(p.sessions || []).map(s => `
+            <div class="session">
+              <small>${s.agent} · ${esc(s.dir)} · ${new Date(s.updated).toLocaleString()}</small>
+              <button data-copy="${esc(resumeCmd(s))}" title="${esc(resumeCmd(s))}">copy resume</button>
+            </div>`).join('')}
+          <small>id ${p.id} · updated ${new Date(p.updated).toLocaleString()}</small>
+        </div>`).join('') || '<small>Nothing here.</small>';
+  }
+}
+
+let tab = 'open';
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach(t => t.setAttribute('aria-pressed', t === b));
+  render();
+});
+document.body.addEventListener('change', async e => {
+  const f = e.target.dataset.f, card = e.target.closest('.card');
+  if (!f || !card) return;
+  await api('/' + card.dataset.id, 'PATCH', { [f]: e.target.value });
+  render();
+});
+document.body.addEventListener('click', async e => {
+  if (!e.target.dataset.copy) return;
+  await navigator.clipboard.writeText(e.target.dataset.copy);
+  e.target.textContent = 'copied';
+});
+// Pick up changes made by agents.
+setInterval(() => { if (!document.activeElement.matches('textarea, input, select')) render(); }, 10000);
+render();
+</script>
+</body>
+</html>
