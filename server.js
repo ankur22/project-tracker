@@ -6,6 +6,8 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 4321;
 const DB = process.env.DB || path.join(__dirname, 'projects.json');
+const HISTORY = path.join(path.dirname(DB), 'history.jsonl');
+const REPORTS = path.join(path.dirname(DB), 'reports.json');
 const CATEGORIES = ['cycle', 'personal', 'hackathon'];
 const STATUSES = ['active', 'paused', 'done', 'aborted'];
 const AGENTS = ['opencode', 'claude', 'codex', 'pi'];
@@ -20,11 +22,27 @@ function linkSession(p, session, now) {
   p.sessions.unshift({ ...session, updated: now });
 }
 
-const load = () => (fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : []);
-const save = (data) => {
-  fs.writeFileSync(DB + '.tmp', JSON.stringify(data, null, 2));
-  fs.renameSync(DB + '.tmp', DB); // atomic, so a crash never leaves a half-written file
+const load = (file = DB) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
+const save = (data, file = DB) => {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(data, null, 2));
+  fs.renameSync(file + '.tmp', file); // atomic, so a crash never leaves a half-written file
 };
+
+// Append-only log of every change, for reports. It's secondary to projects.json, so a failed write doesn't fail the request.
+const record = (entry) => {
+  try {
+    fs.appendFileSync(HISTORY, JSON.stringify(entry) + '\n');
+  } catch (e) {
+    console.error('history write failed:', e.message);
+  }
+};
+const readHistory = () =>
+  (fs.existsSync(HISTORY) ? fs.readFileSync(HISTORY, 'utf8').split('\n') : []).flatMap((line) => {
+    try { return line ? [JSON.parse(line)] : []; } catch { return []; } // skip a line torn by a crash mid-append
+  });
+
+// A date-only `to` (YYYY-MM-DD) includes that whole day (UTC).
+const parseBound = (s, isEnd) => (s ? Date.parse(s) + (isEnd && /^\d{4}-\d{2}-\d{2}$/.test(s) ? 864e5 : 0) : isEnd ? Infinity : -Infinity);
 
 function validate(body, partial) {
   const out = {};
@@ -63,6 +81,35 @@ const send = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 
+// Reports are written by agents in chat and saved here so the page can list them. One report per range: saving the same from/to again replaces it.
+function handleReports(req, res, id, raw) {
+  const reports = load(REPORTS);
+  if (req.method === 'GET' && !id) return send(res, 200, reports.slice().sort((a, b) => b.to.localeCompare(a.to) || b.created.localeCompare(a.created)));
+  if (req.method === 'GET') {
+    const rep = reports.find((x) => x.id === id);
+    return rep ? send(res, 200, rep) : send(res, 404, { error: 'report not found' });
+  }
+  if (req.method !== 'POST' || id) return send(res, 405, { error: 'method not allowed' });
+
+  let b;
+  try { b = JSON.parse(raw || '{}'); } catch { return send(res, 400, { error: 'invalid JSON' }); }
+  for (const k of ['title', 'from', 'to', 'body']) {
+    if (typeof b[k] !== 'string' || !b[k].trim()) return send(res, 400, { error: `${k} is required` });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.from) || !/^\d{4}-\d{2}-\d{2}$/.test(b.to)) return send(res, 400, { error: 'from and to must be YYYY-MM-DD' });
+  const s = b.session;
+  if (!s || !AGENTS.includes(s.agent) || typeof s.id !== 'string' || !s.id.trim()) {
+    return send(res, 400, { error: 'session is required: add "session":{"agent":"opencode|claude|codex|pi","id":"<your session ID>","dir":"<session start dir>"}' });
+  }
+  const now = new Date().toISOString();
+  const i = reports.findIndex((x) => x.from === b.from && x.to === b.to);
+  const rep = { id: i >= 0 ? reports[i].id : crypto.randomUUID().slice(0, 8), title: b.title.trim(), from: b.from, to: b.to, body: b.body, agent: s.agent, created: now };
+  if (i >= 0) reports[i] = rep;
+  else reports.push(rep);
+  save(reports, REPORTS);
+  send(res, i >= 0 ? 200 : 201, rep);
+}
+
 http
   .createServer((req, res) => {
     let raw = '';
@@ -73,6 +120,16 @@ http
         res.writeHead(200, { 'Content-Type': 'text/html' });
         return res.end(fs.readFileSync(path.join(__dirname, 'index.html')));
       }
+      if (req.method === 'GET' && url.pathname === '/api/history') {
+        const from = parseBound(url.searchParams.get('from'), false);
+        const to = parseBound(url.searchParams.get('to'), true);
+        if (Number.isNaN(from) || Number.isNaN(to)) return send(res, 400, { error: 'from and to must be dates, e.g. 2026-12-01' });
+        let list = readHistory().filter((e) => Date.parse(e.at) >= from && Date.parse(e.at) < to);
+        if (url.searchParams.get('project')) list = list.filter((e) => e.project === url.searchParams.get('project'));
+        return send(res, 200, list);
+      }
+      const r = url.pathname.match(/^\/api\/reports(?:\/([\w-]+))?$/);
+      if (r) return handleReports(req, res, r[1], raw);
       const m = url.pathname.match(/^\/api\/projects(?:\/([\w-]+))?$/);
       if (!m) return send(res, 404, { error: 'not found' });
 
@@ -113,6 +170,7 @@ http
         linkSession(p, session, now);
         data.push(p);
         save(data);
+        record({ at: now, project: p.id, name: p.name, category: p.category, event: 'created', status: p.status, notes: p.notes, agent: session?.agent ?? 'ui' });
         return send(res, 201, p);
       }
       if (req.method === 'PATCH' && id) {
@@ -121,15 +179,25 @@ http
         if (needSession(v)) return;
         const { session, review, ...fields } = v;
         const now = new Date().toISOString();
-        data[idx] = { ...data[idx], ...fields, updated: now };
+        const before = data[idx];
+        const changes = Object.fromEntries(
+          Object.entries(fields).filter(([k, val]) => before[k] !== val).map(([k, val]) => [k, { from: before[k], to: val }]),
+        );
+        data[idx] = { ...before, ...fields, updated: now };
         // A check-in session updates on the user's behalf; linking it would add a resume link that leads away from the work.
         if (!review) linkSession(data[idx], session, now);
         save(data);
-        return send(res, 200, data[idx]);
+        const p = data[idx];
+        record({
+          at: now, project: p.id, name: p.name, category: p.category, agent: session?.agent ?? 'ui', review: !!review,
+          ...(Object.keys(changes).length ? { event: 'updated', changes } : { event: 'reviewed' }),
+        });
+        return send(res, 200, p);
       }
       if (req.method === 'DELETE' && id) {
         const [p] = data.splice(idx, 1);
         save(data);
+        record({ at: new Date().toISOString(), project: p.id, name: p.name, category: p.category, event: 'deleted', agent: 'ui' });
         return send(res, 200, p);
       }
       send(res, 405, { error: 'method not allowed' });
