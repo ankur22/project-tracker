@@ -21,6 +21,11 @@
   small { color: #777; }
   .session { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
   label { font-size: .9rem; }
+  [hidden] { display: none !important; }
+  #hist-controls { margin-bottom: 1rem; }
+  #panel ul { list-style: none; padding-left: 0; }
+  #panel li { margin: .25rem 0; }
+  .report-body { white-space: pre-wrap; margin-top: .5rem; }
   .stale { background: #fde8c8; color: #8a4b00; border-radius: 4px; padding: 0 .4rem; font-size: .8rem; }
 </style>
 </head>
@@ -30,7 +35,14 @@
   <button data-tab="open" aria-pressed="true">Active &amp; paused</button>
   <button data-tab="done" aria-pressed="false">Done</button>
   <button data-tab="aborted" aria-pressed="false">Aborted</button>
+  <button data-tab="history" aria-pressed="false">History</button>
+  <button data-tab="reports" aria-pressed="false">Reports</button>
 </nav>
+<div id="hist-controls" class="row" hidden>
+  <label>From <input type="date" id="from"></label>
+  <label>To <input type="date" id="to"></label>
+</div>
+<div id="panel" hidden></div>
 <div class="cols">
   <section><h2 id="h-cycle">Cycle</h2><div id="cycle"></div></section>
   <section><h2 id="h-personal">Personal</h2><div id="personal"></div></section>
@@ -46,7 +58,58 @@ const resumeCmd = s => `cd ${shq(s.dir)} && ${RESUME[s.agent]} ${shq(s.id)}`;
 
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+const get = path => fetch(path).then(r => r.json());
+const CATS = ['cycle', 'personal', 'hackathon'];
+const localDate = d => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+function describe(e) {
+  if (e.event === 'created') return `created (${e.status})${e.notes ? ': ' + esc(e.notes) : ''}`;
+  if (e.event === 'reviewed') return 'confirmed in check-in';
+  if (e.event === 'deleted') return 'deleted';
+  return Object.entries(e.changes || {}).map(([k, c]) =>
+    k === 'notes' ? `notes: ${esc(c.to)}` : `${k}: ${esc(String(c.from))} → ${esc(String(c.to))}`).join('<br>');
+}
+
+async function renderHistory() {
+  const from = document.getElementById('from').value, to = document.getElementById('to').value;
+  const events = await get(`/api/history?from=${from}&to=${to}`);
+  if (!Array.isArray(events)) return (document.getElementById('panel').textContent = events.error);
+  const byProject = new Map();
+  for (const e of events) {
+    if (!byProject.has(e.project)) byProject.set(e.project, { name: e.name, category: e.category, events: [] });
+    Object.assign(byProject.get(e.project), { name: e.name, category: e.category }).events.push(e);
+  }
+  const groups = [...byProject.values()].sort((a, b) => CATS.indexOf(a.category) - CATS.indexOf(b.category) || a.name.localeCompare(b.name));
+  document.getElementById('panel').innerHTML = groups.map(g => `
+    <div class="card">
+      <strong>${esc(g.name)}</strong> <small>${g.category}</small>
+      <ul>${g.events.map(e => `<li><small>${new Date(e.at).toLocaleString()} · ${e.agent}</small><br>${describe(e)}</li>`).join('')}</ul>
+    </div>`).join('') || '<small>No changes in this range.</small>';
+}
+
+// shortcut: renders only links, bold and headings from the report's markdown; use a real markdown renderer if reports need more.
+const md = s => esc(s)
+  .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+  .replace(/(^|[\s(])(https?:\/\/[^\s)<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+  .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  .replace(/^#{1,6} (.*)$/gm, '<strong>$1</strong>');
+
+async function renderReports() {
+  const reports = await get('/api/reports');
+  document.getElementById('panel').innerHTML = reports.map(r => `
+    <details class="card">
+      <summary><strong>${esc(r.title)}</strong> <small>${r.from} → ${r.to} · saved ${new Date(r.created).toLocaleString()}</small></summary>
+      <div class="report-body">${md(r.body)}</div>
+    </details>`).join('') || '<small>No saved reports yet. Ask an agent for a weekly or 6-month report.</small>';
+}
+
 async function render() {
+  const panelTab = tab === 'history' || tab === 'reports';
+  document.querySelector('.cols').hidden = panelTab;
+  document.getElementById('panel').hidden = !panelTab;
+  document.getElementById('hist-controls').hidden = tab !== 'history';
+  if (tab === 'history') return renderHistory();
+  if (tab === 'reports') return renderReports();
   const all = await api('');
   for (const cat of ['cycle', 'personal', 'hackathon']) {
     const items = all.filter(p => p.category === cat);
@@ -94,8 +157,13 @@ document.body.addEventListener('click', async e => {
   await navigator.clipboard.writeText(e.target.dataset.copy);
   e.target.textContent = 'copied';
 });
-// Pick up changes made by agents.
-setInterval(() => { if (!document.activeElement.matches('textarea, input, select')) render(); }, 10000);
+const monday = new Date();
+monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+document.getElementById('from').value = localDate(monday);
+document.getElementById('to').value = localDate(new Date());
+document.getElementById('hist-controls').addEventListener('change', renderHistory);
+// Pick up changes made by agents. History and Reports only refresh on demand, so open reports stay open.
+setInterval(() => { if (!['history', 'reports'].includes(tab) && !document.activeElement.matches('textarea, input, select')) render(); }, 10000);
 render();
 </script>
 </body>

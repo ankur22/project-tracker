@@ -17,9 +17,10 @@ Needs Node.js 14.17 or later.
 node server.js
 ```
 
-Then open http://localhost:4321. The data lives in `projects.json` next to `server.js`;
-the server creates it on the first write, and `.gitignore` keeps it out of the
-repository.
+Then open http://localhost:4321. The data lives next to `server.js` (or next to `DB`):
+`projects.json` for the projects, `history.jsonl` for a log of every change, and
+`reports.json` for saved reports. The server creates them on the first write, and
+`.gitignore` keeps them out of the repository.
 
 | Variable | Default | |
 |---|---|---|
@@ -63,6 +64,9 @@ Changes to `server.js` need a restart.
 
 - Three columns, one per category, and tabs for **Active & paused**, **Done** and
   **Aborted**.
+- **History** shows every change in a date range (this week by default), grouped by
+  project.
+- **Reports** lists the reports agents have saved, newest first.
 - Change a project's status, category or notes in place; changes save straight away.
 - **copy resume** copies the command that resumes a linked session, e.g.
   `cd '<dir>' && opencode -s '<id>'`.
@@ -83,6 +87,14 @@ sandboxed schedulers can't reach its `localhost` or the user's skills.
 
 Projects are added by agents (or the API), not from the page. To remove one, set it to
 `aborted`.
+
+## Reports
+
+Ask an agent for a weekly report or a report for a longer period, such as six months.
+The skill's **Report** section has it combine the tracker's change log with the GitHub
+PRs you opened and merged in that range (using `gh`), group the work by category, write
+the report in the chat, and save it to the Reports tab. Saving a report for the same
+range again replaces it. History starts when the server first records a change.
 
 ## Agent skill
 
@@ -109,6 +121,10 @@ JSON over HTTP at `http://localhost:4321/api/projects`.
 | `POST /api/projects` | create: `name` and `category` required, `status` and `notes` optional |
 | `PATCH /api/projects/<id>` | update any of `name`, `category`, `status`, `notes` |
 | `DELETE /api/projects/<id>` | delete (the web page only) |
+| `GET /api/history` | changes, oldest first; filter with `?from=`, `?to=` (`YYYY-MM-DD`, UTC, `to` inclusive) and `?project=` |
+| `GET /api/reports` | saved reports, newest first |
+| `GET /api/reports/<id>` | one report |
+| `POST /api/reports` | save a report: `title`, `from`, `to` (`YYYY-MM-DD`), `body` (Markdown) and `session`; replaces any report with the same `from` and `to` |
 
 Every `POST` and `PATCH` from an agent must name the session doing the work, or it's
 refused:
