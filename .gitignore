@@ -1,2 +1,5 @@
 projects.json
+history.jsonl
+reports.json
+*.tmp
 .DS_Store
