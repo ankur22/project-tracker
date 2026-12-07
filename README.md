@@ -67,7 +67,9 @@ Changes to `server.js` need a restart.
 - **Ideas** lists open ideas with their links; set one to `dropped` to fold it away.
   Started and dropped ideas sit in a collapsed list underneath.
 - **History** shows every change in a date range (this week by default), grouped by
-  project.
+  project. A bar chart shows how many changes happened each day, or each week for ranges
+  over a month; click a bar to narrow the range to it. Each project gets a small strip of
+  the same bars, so you can see which days it moved. Check-in confirmations don't count.
 - **Reports** lists the reports agents have saved, newest first.
 - Change a project's status, category or notes in place; changes save straight away.
 - **copy resume** copies the command that resumes a linked session, e.g.
