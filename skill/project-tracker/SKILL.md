@@ -116,6 +116,56 @@ For the rest of a check-in session, treat any change the user asks for in chat (
 "unpause a1b2c3d4", "X is done", new notes) the same way: find the project by number, id
 or name, `PATCH` it with `"review": true`, and confirm what you changed. Unpausing is `{"status":"active"}`.
 
+## Report
+
+Run this when the user asks what they did over a period ("weekly report", "what did I do
+this week", "report for my 6-month review"). It only reads, so it needs no session.
+
+1. **Pick the range** and say which you used. "This week" is Monday to today; "6 months"
+   is six months back to today, unless the user gives dates. Dates are `YYYY-MM-DD` (UTC);
+   `to` includes that whole day.
+2. **Gather:**
+   ```sh
+   T=${PROJECT_TRACKER_URL:-http://localhost:4321}
+   curl -s "$T/api/history?from=<from>&to=<to>"   # every change in the range, oldest first
+   curl -s $T/api/projects                          # current state of every project
+   gh search prs --author=@me --created=<from>..<to> --json number,title,url,state,isDraft,repository --limit 200
+   gh search prs --author=@me --merged-at=<from>..<to> --json number,title,url,state,repository --limit 200
+   ```
+   History events are `created`, `updated` (with `changes.<field>.from`/`to`),
+   `reviewed` (confirmed in a check-in, nothing changed) and `deleted`. Merge the two PR
+   lists by URL.
+3. **Match PRs to projects:** a PR belongs to a project when its number appears in that
+   project's notes (current or in history) for the same repo, or its repo matches the end
+   of one of the project's session `dir`s (`…/owner/repo`). Put the rest under
+   "Other PRs".
+4. **Write it in the chat**, grouped by category: `cycle` (planned work) first, then
+   `personal`, then `hackathon`. For each project with activity in the range: its status
+   change (e.g. "active → done"), two to four bullets on what happened, taken from its
+   notes in order, and its PRs (opened, merged, still draft) with links. Call out projects
+   started, finished or aborted in the range. List projects that were only `reviewed`, or
+   had no events, under "No movement".
+5. For **6 months**, write a short paragraph per project instead of bullets, with its key
+   PRs and a PR count, and open with totals (projects finished, started, aborted; PRs
+   merged).
+
+6. **Save it** so the user can find it on the page's Reports tab. `body` is the report as
+   Markdown, exactly as you showed it. Saving the same `from`/`to` again replaces the old
+   report, so save again after the user asks for edits.
+   ```sh
+   T=${PROJECT_TRACKER_URL:-http://localhost:4321}
+   jq -n --arg title "Week of 2026-12-07" --arg from 2026-12-07 --arg to 2026-12-11 --rawfile body report.md \
+     --argjson session '{"agent":"opencode","id":"<your session ID>","dir":"<dir>"}' \
+     '{title:$title, from:$from, to:$to, body:$body, session:$session}' |
+     curl -s -X POST $T/api/reports -H 'Content-Type: application/json' -d @-
+   ```
+   Write the Markdown to a temporary file first (not in the user's repo) and delete it
+   after.
+
+Use only what the data shows, and don't invent outcomes. History starts with its first
+event; if the range starts earlier, say so, and use projects' `created` dates and current
+notes for the earlier part.
+
 Filters: `?category=cycle`, `?status=active`, `?stale=true`. A single project: `GET $T/api/projects/<id>`.
 
 Keep updates to meaningful moments (start, milestone, blocked, done), not every small step.
