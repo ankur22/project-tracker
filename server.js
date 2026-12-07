@@ -8,6 +8,9 @@ const PORT = process.env.PORT || 4321;
 const DB = process.env.DB || path.join(__dirname, 'projects.json');
 const HISTORY = path.join(path.dirname(DB), 'history.jsonl');
 const REPORTS = path.join(path.dirname(DB), 'reports.json');
+const IDEAS = path.join(path.dirname(DB), 'ideas.json');
+const IDEA_STATUSES = ['open', 'started', 'dropped'];
+const SESSION_REQUIRED = 'session is required: add "session":{"agent":"opencode|claude|codex|pi","id":"<your session ID>","dir":"<session start dir>"} (see the project-tracker skill)';
 const CATEGORIES = ['cycle', 'personal', 'hackathon'];
 const STATUSES = ['active', 'paused', 'done', 'aborted'];
 const AGENTS = ['opencode', 'claude', 'codex', 'pi'];
@@ -98,9 +101,7 @@ function handleReports(req, res, id, raw) {
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(b.from) || !/^\d{4}-\d{2}-\d{2}$/.test(b.to)) return send(res, 400, { error: 'from and to must be YYYY-MM-DD' });
   const s = b.session;
-  if (!s || !AGENTS.includes(s.agent) || typeof s.id !== 'string' || !s.id.trim()) {
-    return send(res, 400, { error: 'session is required: add "session":{"agent":"opencode|claude|codex|pi","id":"<your session ID>","dir":"<session start dir>"}' });
-  }
+  if (!s || !AGENTS.includes(s.agent) || typeof s.id !== 'string' || !s.id.trim()) return send(res, 400, { error: SESSION_REQUIRED });
   const now = new Date().toISOString();
   const i = reports.findIndex((x) => x.from === b.from && x.to === b.to);
   const rep = { id: i >= 0 ? reports[i].id : crypto.randomUUID().slice(0, 8), title: b.title.trim(), from: b.from, to: b.to, body: b.body, agent: s.agent, created: now };
@@ -108,6 +109,71 @@ function handleReports(req, res, id, raw) {
   else reports.push(rep);
   save(reports, REPORTS);
   send(res, i >= 0 ? 200 : 201, rep);
+}
+
+// Ideas are things not yet started. They live apart from projects and are never written to the change log.
+function handleIdeas(req, res, id, raw, url) {
+  const ideas = load(IDEAS);
+  const idx = id ? ideas.findIndex((x) => x.id === id) : -1;
+  if (id && idx === -1) return send(res, 404, { error: 'idea not found' });
+  if (req.method === 'GET' && !id) {
+    const status = url.searchParams.get('status');
+    return send(res, 200, (status ? ideas.filter((x) => x.status === status) : ideas.slice()).sort((a, b) => b.created.localeCompare(a.created)));
+  }
+  if (req.method === 'GET') return send(res, 200, ideas[idx]);
+
+  const fromUI = req.headers['x-tracker-ui'] === '1';
+  if (req.method === 'DELETE' && id) {
+    if (!fromUI) return send(res, 403, { error: 'agents may not delete ideas; set "status":"dropped" instead' });
+    const [gone] = ideas.splice(idx, 1);
+    save(ideas, IDEAS);
+    return send(res, 200, gone);
+  }
+  const creating = req.method === 'POST' && !id;
+  if (!creating && !(req.method === 'PATCH' && id)) return send(res, 405, { error: 'method not allowed' });
+
+  let b;
+  try { b = JSON.parse(raw || '{}'); } catch { return send(res, 400, { error: 'invalid JSON' }); }
+  const out = {};
+  if (b.title !== undefined || creating) {
+    if (typeof b.title !== 'string' || !b.title.trim()) return send(res, 400, { error: 'title is required' });
+    out.title = b.title.trim();
+  }
+  if (b.summary !== undefined) {
+    if (typeof b.summary !== 'string') return send(res, 400, { error: 'summary must be a string' });
+    out.summary = b.summary;
+  }
+  if (b.links !== undefined) {
+    // The page renders these as links, so only http(s) URLs get through.
+    if (!Array.isArray(b.links) || !b.links.every((l) => typeof l === 'string' && /^https?:\/\/\S+$/i.test(l))) {
+      return send(res, 400, { error: 'links must be a list of http(s) URLs' });
+    }
+    out.links = b.links;
+  }
+  if (b.status !== undefined) {
+    if (!IDEA_STATUSES.includes(b.status)) return send(res, 400, { error: `status must be one of ${IDEA_STATUSES}` });
+    out.status = b.status;
+  }
+  if (b.project !== undefined) {
+    if (!load().some((p) => p.id === b.project)) return send(res, 400, { error: 'project must be the id of an existing project' });
+    out.project = b.project;
+  }
+  if (out.status === 'started' && !(out.project || ideas[idx]?.project)) {
+    return send(res, 400, { error: 'a started idea needs "project": the id of the project created for it' });
+  }
+  const sv = validate({ session: b.session }, true);
+  if (typeof sv === 'string') return send(res, 400, { error: sv });
+  if (!sv.session && !fromUI) return send(res, 400, { error: SESSION_REQUIRED });
+
+  const now = new Date().toISOString();
+  const idea = creating
+    ? { id: crypto.randomUUID().slice(0, 8), summary: '', links: [], status: 'open', ...out, sessions: [], created: now, updated: now }
+    : { ...ideas[idx], ...out, updated: now };
+  linkSession(idea, sv.session, now);
+  if (creating) ideas.push(idea);
+  else ideas[idx] = idea;
+  save(ideas, IDEAS);
+  send(res, creating ? 201 : 200, idea);
 }
 
 http
@@ -130,6 +196,8 @@ http
       }
       const r = url.pathname.match(/^\/api\/reports(?:\/([\w-]+))?$/);
       if (r) return handleReports(req, res, r[1], raw);
+      const i = url.pathname.match(/^\/api\/ideas(?:\/([\w-]+))?$/);
+      if (i) return handleIdeas(req, res, i[1], raw, url);
       const m = url.pathname.match(/^\/api\/projects(?:\/([\w-]+))?$/);
       if (!m) return send(res, 404, { error: 'not found' });
 
@@ -155,7 +223,7 @@ http
       const fromUI = req.headers['x-tracker-ui'] === '1';
       const needSession = (v) => {
         if (fromUI || v.session) return false;
-        send(res, 400, { error: 'session is required: add "session":{"agent":"opencode|claude|codex|pi","id":"<your session ID>","dir":"<session start dir>"} (see the project-tracker skill)' });
+        send(res, 400, { error: SESSION_REQUIRED });
         return true;
       };
       if (req.method === 'DELETE' && !fromUI) return send(res, 403, { error: 'agents may not delete projects; ask the user' });

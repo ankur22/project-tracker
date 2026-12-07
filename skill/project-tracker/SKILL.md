@@ -1,6 +1,6 @@
 ---
 name: project-tracker
-description: Keep the user's project tracker up to date when starting, progressing, pausing, or finishing a work project. Use whenever you begin work on a project, finish a meaningful step, get blocked, or complete it. Categories are "cycle" (planned team work, e.g. "Add retries to the payments client"), "personal" (unplanned side projects, e.g. "Project tracker"), and "hackathon" (hackathon projects).
+description: Keep the user's project tracker up to date when starting, progressing, pausing, or finishing a work project. Use whenever you begin work on a project, finish a meaningful step, get blocked, or complete it, and when the user wants to save an idea for later. Categories are "cycle" (planned team work, e.g. "Add retries to the payments client"), "personal" (unplanned side projects, e.g. "Project tracker"), and "hackathon" (hackathon projects).
 ---
 
 # Project tracker
@@ -78,6 +78,32 @@ Find your own session ID from the variable for the agent **you are** (several ma
    the one to keep, then mark the other `aborted` with `notes` "Merged into <id>".
 5. **Hand the id on.** When you write a prompt or handoff for another session working on
    the same project, include "tracker project <id>" so it updates this one.
+
+## Ideas
+
+An idea is something the user hasn't started and may look at later ("save this idea",
+"park this for later", a Slack thread or link they want to come back to). It is **not** a
+project: don't create a project for it, and ideas never appear in the change log, the
+check-in or reports.
+
+1. **Check for duplicates:** `curl -s "$T/api/ideas?status=open"`. If one matches, add to it
+   instead.
+2. **Save it** with a short `title`, a `summary` of one to three sentences in the user's
+   words (what it is, why it might matter), and every URL they gave in `links`. For a
+   Slack link, read the message with your Slack tool if you have one and summarise it;
+   keep the link either way. Don't add links the user didn't give.
+   ```sh
+   T=${PROJECT_TRACKER_URL:-http://localhost:4321}
+   curl -s -X POST $T/api/ideas -H 'Content-Type: application/json' \
+     -d '{"title":"Cache test results between runs","summary":"Reruns repeat work. Could cache by input hash.","links":["https://example.com/thread"],"session":{"agent":"opencode","id":"<id>","dir":"<dir>"}}'
+   ```
+3. **Update** with `PATCH $T/api/ideas/<id>` (same fields plus your `session`). `links`
+   replaces the whole list, so send the old links too.
+4. **Starting it:** when the user says they're starting an idea, create a project for it
+   (Workflow above), then mark the idea started with that project's id:
+   `{"status":"started","project":"<project id>","session":…}`.
+5. **Dropping it:** only when the user says so, `{"status":"dropped","session":…}`.
+   Agents can't delete ideas.
 
 ## Check-in
 
