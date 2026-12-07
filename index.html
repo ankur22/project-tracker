@@ -35,6 +35,7 @@
   <button data-tab="open" aria-pressed="true">Active &amp; paused</button>
   <button data-tab="done" aria-pressed="false">Done</button>
   <button data-tab="aborted" aria-pressed="false">Aborted</button>
+  <button data-tab="ideas" aria-pressed="false">Ideas</button>
   <button data-tab="history" aria-pressed="false">History</button>
   <button data-tab="reports" aria-pressed="false">Reports</button>
 </nav>
@@ -49,8 +50,9 @@
   <section><h2 id="h-hackathon">Hackathon</h2><div id="hackathon"></div></section>
 </div>
 <script>
-const api = (path, method = 'GET', body) =>
-  fetch('/api/projects' + path, { method, headers: { 'Content-Type': 'application/json', 'X-Tracker-UI': '1' }, body: body && JSON.stringify(body) }).then(r => r.json());
+const call = (url, method = 'GET', body) =>
+  fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Tracker-UI': '1' }, body: body && JSON.stringify(body) }).then(r => r.json());
+const api = (path, method, body) => call('/api/projects' + path, method, body);
 
 const RESUME = { opencode: 'opencode -s', claude: 'claude --resume', codex: 'codex resume', pi: 'pi --session' };
 const shq = s => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -103,13 +105,45 @@ async function renderReports() {
     </details>`).join('') || '<small>No saved reports yet. Ask an agent for a weekly or 6-month report.</small>';
 }
 
+const sessionRows = sessions => (sessions || []).map(s => `
+  <div class="session">
+    <small>${s.agent} · ${esc(s.dir)} · ${new Date(s.updated).toLocaleString()}</small>
+    <button data-copy="${esc(resumeCmd(s))}" title="${esc(resumeCmd(s))}">copy resume</button>
+  </div>`).join('');
+
+const linkText = l => { const u = new URL(l); return esc(u.hostname + (u.pathname.length > 40 ? u.pathname.slice(0, 40) + '…' : u.pathname)); };
+
+function ideaCard(i, projects) {
+  const project = projects.find(p => p.id === i.project);
+  const status = i.status === 'started'
+    ? `<small>started → ${project ? esc(project.name) : i.project}</small>`
+    : `<select data-idea-status aria-label="Idea status">${['open', 'dropped'].map(s => `<option ${s === i.status ? 'selected' : ''}>${s}</option>`).join('')}</select>`;
+  return `
+    <div class="card idea" data-idea="${i.id}">
+      <div class="row"><strong>${esc(i.title)}</strong>${status}</div>
+      ${i.summary ? `<div class="report-body">${esc(i.summary)}</div>` : ''}
+      ${i.links.length ? `<ul>${i.links.map(l => `<li><a href="${esc(l)}" target="_blank" rel="noopener">${linkText(l)}</a></li>`).join('')}</ul>` : ''}
+      ${sessionRows(i.sessions)}
+      <small>id ${i.id} · added ${new Date(i.created).toLocaleString()}</small>
+    </div>`;
+}
+
+async function renderIdeas() {
+  const [ideas, projects] = await Promise.all([get('/api/ideas'), api('')]);
+  const open = ideas.filter(i => i.status === 'open'), rest = ideas.filter(i => i.status !== 'open');
+  document.getElementById('panel').innerHTML =
+    (open.map(i => ideaCard(i, projects)).join('') || '<small>No open ideas. Ask an agent to save one.</small>') +
+    (rest.length ? `<details><summary>Started &amp; dropped (${rest.length})</summary>${rest.map(i => ideaCard(i, projects)).join('')}</details>` : '');
+}
+
 async function render() {
-  const panelTab = tab === 'history' || tab === 'reports';
+  const panelTab = ['history', 'reports', 'ideas'].includes(tab);
   document.querySelector('.cols').hidden = panelTab;
   document.getElementById('panel').hidden = !panelTab;
   document.getElementById('hist-controls').hidden = tab !== 'history';
   if (tab === 'history') return renderHistory();
   if (tab === 'reports') return renderReports();
+  if (tab === 'ideas') return renderIdeas();
   const all = await api('');
   for (const cat of ['cycle', 'personal', 'hackathon']) {
     const items = all.filter(p => p.category === cat);
@@ -130,11 +164,7 @@ async function render() {
             <select data-f="category" aria-label="Category">${['cycle', 'personal', 'hackathon'].map(s => `<option ${s === p.category ? 'selected' : ''}>${s}</option>`).join('')}</select>
           </div>
           <textarea data-f="notes" placeholder="Notes / next step" aria-label="Notes">${esc(p.notes)}</textarea>
-          ${(p.sessions || []).map(s => `
-            <div class="session">
-              <small>${s.agent} · ${esc(s.dir)} · ${new Date(s.updated).toLocaleString()}</small>
-              <button data-copy="${esc(resumeCmd(s))}" title="${esc(resumeCmd(s))}">copy resume</button>
-            </div>`).join('')}
+          ${sessionRows(p.sessions)}
           <small>id ${p.id} · updated ${new Date(p.updated).toLocaleString()}</small>
         </div>`).join('') || '<small>Nothing here.</small>';
   }
@@ -147,6 +177,10 @@ document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
   render();
 });
 document.body.addEventListener('change', async e => {
+  if ('ideaStatus' in e.target.dataset) {
+    await call('/api/ideas/' + e.target.closest('.idea').dataset.idea, 'PATCH', { status: e.target.value });
+    return renderIdeas();
+  }
   const f = e.target.dataset.f, card = e.target.closest('.card');
   if (!f || !card) return;
   await api('/' + card.dataset.id, 'PATCH', { [f]: e.target.value });
@@ -163,7 +197,7 @@ document.getElementById('from').value = localDate(monday);
 document.getElementById('to').value = localDate(new Date());
 document.getElementById('hist-controls').addEventListener('change', renderHistory);
 // Pick up changes made by agents. History and Reports only refresh on demand, so open reports stay open.
-setInterval(() => { if (!['history', 'reports'].includes(tab) && !document.activeElement.matches('textarea, input, select')) render(); }, 10000);
+setInterval(() => { if (!['history', 'reports', 'ideas'].includes(tab) && !document.activeElement.matches('textarea, input, select')) render(); }, 10000);
 render();
 </script>
 </body>

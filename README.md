@@ -18,8 +18,8 @@ node server.js
 ```
 
 Then open http://localhost:4321. The data lives next to `server.js` (or next to `DB`):
-`projects.json` for the projects, `history.jsonl` for a log of every change, and
-`reports.json` for saved reports. The server creates them on the first write, and
+`projects.json` for the projects, `history.jsonl` for a log of every change,
+`reports.json` for saved reports, and `ideas.json` for ideas. The server creates them on the first write, and
 `.gitignore` keeps them out of the repository.
 
 | Variable | Default | |
@@ -64,6 +64,8 @@ Changes to `server.js` need a restart.
 
 - Three columns, one per category, and tabs for **Active & paused**, **Done** and
   **Aborted**.
+- **Ideas** lists open ideas with their links; set one to `dropped` to fold it away.
+  Started and dropped ideas sit in a collapsed list underneath.
 - **History** shows every change in a date range (this week by default), grouped by
   project.
 - **Reports** lists the reports agents have saved, newest first.
@@ -87,6 +89,14 @@ sandboxed schedulers can't reach its `localhost` or the user's skills.
 
 Projects are added by agents (or the API), not from the page. To remove one, set it to
 `aborted`.
+
+## Ideas
+
+Things you haven't started but may come back to. Ask an agent to save one ("save this
+idea", with any Slack or web links); it writes a short summary and keeps the links.
+Ideas aren't projects: they're kept apart, and they never appear in the change log,
+the check-in or reports. When you start on one, the agent creates a project for it and
+marks the idea `started` with a link to that project.
 
 ## Reports
 
@@ -122,6 +132,10 @@ JSON over HTTP at `http://localhost:4321/api/projects`.
 | `PATCH /api/projects/<id>` | update any of `name`, `category`, `status`, `notes` |
 | `DELETE /api/projects/<id>` | delete (the web page only) |
 | `GET /api/history` | changes, oldest first; filter with `?from=`, `?to=` (`YYYY-MM-DD`, UTC, `to` inclusive) and `?project=` |
+| `GET /api/ideas` | ideas, newest first; filter with `?status=` (`open`, `started`, `dropped`) |
+| `POST /api/ideas` | save an idea: `title` required; `summary`, `links` (http(s) URLs) and `session` |
+| `PATCH /api/ideas/<id>` | update `title`, `summary`, `links` (replaces the list), `status`; `started` needs `project`, the id of an existing project |
+| `DELETE /api/ideas/<id>` | delete (the web page only) |
 | `GET /api/reports` | saved reports, newest first |
 | `GET /api/reports/<id>` | one report |
 | `POST /api/reports` | save a report: `title`, `from`, `to` (`YYYY-MM-DD`), `body` (Markdown) and `session`; replaces any report with the same `from` and `to` |
