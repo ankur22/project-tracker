@@ -24,6 +24,17 @@
   [hidden] { display: none !important; }
   #hist-controls { margin-bottom: 1rem; }
   #panel ul { list-style: none; padding-left: 0; }
+  .chart { display: flex; gap: 4px; margin-bottom: 1rem; }
+  .bar { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 4px; border: 0; background: none; padding: 0; cursor: pointer; }
+  .bar .col { height: 90px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .bar .col span { background: #3b4a8c; border-radius: 4px 4px 0 0; }
+  .bar.now .col span { background: #8f9cf7; }
+  .bar .col span.zero { background: #ddd; height: 2px !important; }
+  .bar:hover .col span, .bar:focus-visible .col span { background: #5566b8; }
+  .bar small { font-size: .7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+  .strip { display: flex; gap: 2px; align-items: flex-end; height: 20px; margin: .4rem 0; }
+  .strip span { flex: 1; background: #3b4a8c; border-radius: 2px 2px 0 0; }
+  .strip span.zero { background: #e4e4e4; height: 2px !important; }
   #panel li { margin: .25rem 0; }
   .report-body { white-space: pre-wrap; margin-top: .5rem; }
   .stale { background: #fde8c8; color: #8a4b00; border-radius: 4px; padding: 0 .4rem; font-size: .8rem; }
@@ -42,6 +53,7 @@
 <div id="hist-controls" class="row" hidden>
   <label>From <input type="date" id="from"></label>
   <label>To <input type="date" id="to"></label>
+  <button id="hist-back" hidden>← Back</button>
 </div>
 <div id="panel" hidden></div>
 <div class="cols">
@@ -72,20 +84,65 @@ function describe(e) {
     k === 'notes' ? `notes: ${esc(c.to)}` : `${k}: ${esc(String(c.from))} → ${esc(String(c.to))}`).join('<br>');
 }
 
+// Days for ranges up to a month, Monday-starting weeks for longer ones, in local time.
+function buckets(from, to) {
+  const start = new Date(from + 'T00:00'), end = new Date(to + 'T00:00');
+  end.setDate(end.getDate() + 1);
+  const weekly = (end - start) / 864e5 > 31;
+  const d = new Date(start);
+  if (weekly) d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const out = [];
+  while (d < end) {
+    const next = new Date(d);
+    next.setDate(next.getDate() + (weekly ? 7 : 1));
+    out.push({ start: new Date(d), end: next, label: d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) });
+    d.setTime(next.getTime());
+  }
+  return { weekly, list: out };
+}
+
+// Check-in confirmations aren't work, so they don't count.
+const countIn = (events, b) => events.filter(e => e.event !== 'reviewed' && new Date(e.at) >= b.start && new Date(e.at) < b.end).length;
+
+function chart(bs, events) {
+  const counts = bs.list.map(b => countIn(events, b)), max = Math.max(1, ...counts), now = new Date();
+  return `<div class="chart">${bs.list.map((b, i) => {
+    const what = `${bs.weekly ? 'Week of ' : ''}${b.label}: ${counts[i]} change${counts[i] === 1 ? '' : 's'}`;
+    const lastDay = new Date(b.end); lastDay.setDate(lastDay.getDate() - 1);
+    return `<button class="bar${now >= b.start && now < b.end ? ' now' : ''}" data-from="${localDate(b.start)}" data-to="${localDate(lastDay)}" title="${what}" aria-label="${what}">
+      <span class="col"><span class="${counts[i] ? '' : 'zero'}" style="height:${counts[i] ? Math.max(4, (counts[i] / max) * 100) : 0}%"></span></span><small>${b.label}</small></button>`;
+  }).join('')}</div>`;
+}
+
+function strip(bs, events, max) {
+  return `<div class="strip" aria-hidden="true">${bs.list.map(b => {
+    const n = countIn(events, b);
+    return `<span class="${n ? '' : 'zero'}" style="height:${n ? Math.max(15, (n / max) * 100) : 0}%" title="${b.label}: ${n}"></span>`;
+  }).join('')}</div>`;
+}
+
+let histBack = null;
+
 async function renderHistory() {
   const from = document.getElementById('from').value, to = document.getElementById('to').value;
+  document.getElementById('hist-back').hidden = !histBack;
   const events = await get(`/api/history?from=${from}&to=${to}`);
   if (!Array.isArray(events)) return (document.getElementById('panel').textContent = events.error);
+  const bs = from && to ? buckets(from, to) : null;
   const byProject = new Map();
   for (const e of events) {
     if (!byProject.has(e.project)) byProject.set(e.project, { name: e.name, category: e.category, events: [] });
     Object.assign(byProject.get(e.project), { name: e.name, category: e.category }).events.push(e);
   }
   const groups = [...byProject.values()].sort((a, b) => CATS.indexOf(a.category) - CATS.indexOf(b.category) || a.name.localeCompare(b.name));
-  document.getElementById('panel').innerHTML = groups.map(g => `
+  // Strips share one scale, the busiest project in any bucket, so they compare across projects.
+  const max = bs ? Math.max(1, ...groups.flatMap(g => bs.list.map(b => countIn(g.events, b)))) : 1;
+  const list = g => `<ul>${g.events.map(e => `<li><small>${new Date(e.at).toLocaleString()} · ${e.agent}</small><br>${describe(e)}</li>`).join('')}</ul>`;
+  document.getElementById('panel').innerHTML = (bs ? chart(bs, events) : '') + groups.map(g => `
     <div class="card">
       <strong>${esc(g.name)}</strong> <small>${g.category}</small>
-      <ul>${g.events.map(e => `<li><small>${new Date(e.at).toLocaleString()} · ${e.agent}</small><br>${describe(e)}</li>`).join('')}</ul>
+      ${bs ? strip(bs, g.events, max) : ''}
+      ${bs?.weekly ? `<details><summary><small>${g.events.length} changes</small></summary>${list(g)}</details>` : list(g)}
     </div>`).join('') || '<small>No changes in this range.</small>';
 }
 
@@ -193,9 +250,26 @@ document.body.addEventListener('click', async e => {
 });
 const monday = new Date();
 monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+const sunday = new Date(monday);
+sunday.setDate(sunday.getDate() + 6);
 document.getElementById('from').value = localDate(monday);
-document.getElementById('to').value = localDate(new Date());
-document.getElementById('hist-controls').addEventListener('change', renderHistory);
+document.getElementById('to').value = localDate(sunday);
+document.getElementById('hist-controls').addEventListener('change', () => { histBack = null; renderHistory(); });
+document.getElementById('hist-back').onclick = () => {
+  document.getElementById('from').value = histBack.from;
+  document.getElementById('to').value = histBack.to;
+  histBack = null;
+  renderHistory();
+};
+document.getElementById('panel').addEventListener('click', e => {
+  const bar = e.target.closest('.bar');
+  if (!bar) return;
+  const from = document.getElementById('from'), to = document.getElementById('to');
+  histBack ??= { from: from.value, to: to.value };
+  from.value = bar.dataset.from;
+  to.value = bar.dataset.to;
+  renderHistory();
+});
 // Pick up changes made by agents. History and Reports only refresh on demand, so open reports stay open.
 setInterval(() => { if (!['history', 'reports', 'ideas'].includes(tab) && !document.activeElement.matches('textarea, input, select')) render(); }, 10000);
 render();
